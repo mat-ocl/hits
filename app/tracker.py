@@ -4,44 +4,63 @@ from datetime import datetime, timezone, timedelta
 from fastapi import Request
 from crawlerdetect import CrawlerDetect
 from app import database
-from app.config import DEDUPE_WINDOW_SECONDS, HASH_SALT, NEW_PAGES_PER_MINUTE, TRUST_PROXY_HEADERS
+from app.config import DEDUPE_WINDOW_SECONDS, HASH_SALT, NEW_PAGES_PER_MINUTE, TRUST_PROXY_HEADERS, TRUSTED_PROXY_HOPS
 
 crawler_detect = CrawlerDetect()
+
+
+def get_client_ip(request: Request) -> str:
+    if TRUST_PROXY_HEADERS:
+        # Join all X-Forwarded-For lines (RFC 9110) so a proxy adding a second header cannot be shadowed.
+        raw = ",".join(request.headers.getlist("x-forwarded-for"))
+        hops = [h.strip() for h in raw.split(",") if h.strip()]
+        if hops:
+            # Each trusted proxy appends one entry, so the client is that many entries from the right.
+            return hops[-min(TRUSTED_PROXY_HOPS, len(hops))]
+    return request.client.host if request.client else "unknown"
+
+
+async def over_limit(client_ip: str, kind: str, limit: int) -> bool:
+    if limit <= 0:
+        return False
+    ip_hash = hashlib.sha256(f"{HASH_SALT}:{client_ip}".encode()).hexdigest()[:16]
+    key = f"rate:{kind}:{ip_hash}:{int(time.time() // 60)}"
+    async with database.redis_client.pipeline(transaction=True) as pipe:
+        pipe.incr(key)
+        pipe.expire(key, 60)
+        used, _ = await pipe.execute()
+    return used > limit
+
 
 async def record_visit(
     page_key: str,
     request: Request,
     user_agent: str,
-    x_forwarded_for: str | None,
     purpose: str | None,
     sec_purpose: str | None,
 ):
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    is_prefetch = purpose == "prefetch" or sec_purpose in ("prefetch", "prerender")
-    # Browsers and GitHub's image proxy always send a User-Agent; an empty one is a script.
-    is_bot = crawler_detect.isCrawler(user_agent) if user_agent else True
-
-    client_ip = (
-        x_forwarded_for.split(",")[-1].strip()
-        if (TRUST_PROXY_HEADERS and x_forwarded_for)
-        else (request.client.host if request.client else "unknown")
+    purpose_l = (purpose or "").lower()
+    sec_purpose_l = (sec_purpose or "").lower()
+    is_prefetch = "prefetch" in purpose_l or "prefetch" in sec_purpose_l or "prerender" in sec_purpose_l
+    # Empty or >512-char User-Agents are scripts (and capping length prevents O(n^2) regex stalls).
+    # crawlerdetect flags GitHub's image proxy, but it fetches badges for real README readers.
+    is_bot = (
+        not user_agent
+        or len(user_agent) > 512
+        or (crawler_detect.isCrawler(user_agent) and not user_agent.startswith("github-camo"))
     )
 
     if is_bot or is_prefetch:
         return
 
+    client_ip = get_client_ip(request)
     counter_key = f"hits:{page_key}"
     daily_key = f"hits:{page_key}:daily"
 
     # Only creating a new page is limited: shared IPs (e.g. GitHub's image proxy) keep counting existing pages freely.
-    if NEW_PAGES_PER_MINUTE > 0 and not await database.redis_client.exists(counter_key):
-        ip_hash = hashlib.sha256(f"{HASH_SALT}:{client_ip}".encode()).hexdigest()[:16]
-        rate_key = f"rate:{ip_hash}:{int(time.time() // 60)}"
-        used = await database.redis_client.incr(rate_key)
-        if used == 1:
-            await database.redis_client.expire(rate_key, 60)
-        if used > NEW_PAGES_PER_MINUTE:
-            return
+    if not await database.redis_client.exists(counter_key) and await over_limit(client_ip, "page", NEW_PAGES_PER_MINUTE):
+        return
 
     visitor_hash = hashlib.sha256(
         f"{HASH_SALT}:{today_str}:{client_ip}:{page_key}".encode()
@@ -62,22 +81,14 @@ async def record_visit(
 
 def calculate_time_windows(daily_data: dict[str, int]) -> dict:
     today = datetime.now(timezone.utc).date()
-    today_str = today.strftime("%Y-%m-%d")
-
-    past_7 = {(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)}
     past_30 = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(29, -1, -1)]
-
-    weekly = sum(v for k, v in daily_data.items() if k in past_7)
-    monthly = sum(v for k, v in daily_data.items() if k in past_30)
-
-    chart_labels = past_30
     chart_values = [daily_data.get(d, 0) for d in past_30]
 
     return {
-        "today": daily_data.get(today_str, 0),
-        "weekly": weekly,
-        "monthly": monthly,
-        "chart_labels": chart_labels,
+        "today": chart_values[-1],
+        "weekly": sum(chart_values[-7:]),
+        "monthly": sum(chart_values),
+        "chart_labels": past_30,
         "chart_values": chart_values,
     }
 
@@ -90,6 +101,7 @@ async def get_page_stats(page_key: str) -> dict:
 
 
 async def calculate_period_hits(page_key: str, period: str) -> tuple[str, int]:
+    period = period.strip().lower()
     today = datetime.now(timezone.utc).date()
     daily_key = f"hits:{page_key}:daily"
 

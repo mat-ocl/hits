@@ -279,14 +279,14 @@ def render_dashboard(page_key: str, stats: dict, ver_info: dict) -> str:
                 <div class="form-field">
                   <label for="b-preview">Mode</label>
                   <select id="b-preview" name="preview">
-                    <option value="">count hits</option>
+                    <option value="false">count hits</option>
                     <option value="preview">preview (no count)</option>
                   </select>
                 </div>
               </div>
               <div class="preview-bar">
                 <span class="preview-label">Live Preview</span>
-                <img id="builderPreviewImg" src="/{safe_page_key}.svg?preview" alt="Live badge preview" />
+                <img id="builderPreviewImg" src="/{safe_page_key}.svg?preview" alt="Live badge preview" loading="lazy" />
               </div>
               <div class="snippet-list">
                 <div class="snippet-row">
@@ -324,31 +324,33 @@ def render_dashboard(page_key: str, stats: dict, ver_info: dict) -> str:
         {_render_footer(ver_info)}
       </div>
       <script>
-        const ctx = document.getElementById('hitsChart').getContext('2d');
-        new Chart(ctx, {{
-          type: 'line',
-          data: {{
-            labels: {stats["chart_labels"]},
-            datasets: [{{
-              label: 'Daily Hits (Past 30 Days)',
-              data: {stats["chart_values"]},
-              borderColor: '#38bdf8',
-              backgroundColor: 'rgba(56, 189, 248, 0.15)',
-              borderWidth: 2,
-              pointRadius: 3,
-              fill: true,
-              tension: 0.25
-            }}]
-          }},
-          options: {{
-            responsive: true,
-            scales: {{
-              x: {{ grid: {{ color: '#334155' }}, ticks: {{ color: '#94a3b8' }} }},
-              y: {{ grid: {{ color: '#334155' }}, ticks: {{ color: '#94a3b8', precision: 0 }}, beginAtZero: true }}
+        if (typeof Chart !== 'undefined') {{
+          const ctx = document.getElementById('hitsChart').getContext('2d');
+          new Chart(ctx, {{
+            type: 'line',
+            data: {{
+              labels: {json.dumps(stats["chart_labels"])},
+              datasets: [{{
+                label: 'Daily Hits (Past 30 Days, UTC)',
+                data: {json.dumps(stats["chart_values"])},
+                borderColor: '#38bdf8',
+                backgroundColor: 'rgba(56, 189, 248, 0.15)',
+                borderWidth: 2,
+                pointRadius: 3,
+                fill: true,
+                tension: 0.25
+              }}]
             }},
-            plugins: {{ legend: {{ labels: {{ color: '#f8fafc' }} }} }}
-          }}
-        }});
+            options: {{
+              responsive: true,
+              scales: {{
+                x: {{ grid: {{ color: '#334155' }}, ticks: {{ color: '#94a3b8' }} }},
+                y: {{ grid: {{ color: '#334155' }}, ticks: {{ color: '#94a3b8', precision: 0 }}, beginAtZero: true }}
+              }},
+              plugins: {{ legend: {{ labels: {{ color: '#f8fafc' }} }} }}
+            }}
+          }});
+        }}
 
         const pageKey = {json.dumps(page_key)};
         const builderForm = document.getElementById('badgeBuilderForm');
@@ -366,7 +368,10 @@ def render_dashboard(page_key: str, stats: dict, ver_info: dict) -> str:
           txt.addEventListener('input', () => {{ const h = toHex6(txt.value.trim()); if (h) pick.value = h; }});
         }});
 
-        function updateEmbeds() {{
+        let embedTimer;
+        let lastPreviewUrl = previewImg.getAttribute('src');
+
+        function updateEmbeds(debounceImg) {{
           const params = new URLSearchParams();
           const style = document.getElementById('b-style').value;
           const period = document.getElementById('b-period').value;
@@ -380,13 +385,15 @@ def render_dashboard(page_key: str, stats: dict, ver_info: dict) -> str:
           if (period && period !== 'all') params.set('period', period);
           if (label) params.set('label', label);
           if (logo) params.set('logo', logo);
-          if (labelColor && labelColor !== '555' && labelColor !== '555555') params.set('labelColor', labelColor);
-          if (color && color !== '4c1' && color !== '44cc11') params.set('color', color);
+          if (style !== 'social') {{
+            if (labelColor && labelColor !== '555' && labelColor !== '555555') params.set('labelColor', labelColor);
+            if (color && color !== '4c1' && color !== '44cc11') params.set('color', color);
+          }}
 
           const baseQs = params.toString();
           const previewQs = baseQs ? `${{baseQs}}&preview` : 'preview';
           const querySuffix = isPreview ? `?${{previewQs}}` : (baseQs ? `?${{baseQs}}` : '');
-          previewImg.src = `/${{pageKey}}.svg?${{previewQs}}`;
+          const previewUrl = `/${{pageKey}}.svg?${{previewQs}}`;
 
           const origin = window.location.origin;
           const badgeUrl = `${{origin}}/${{pageKey}}.svg${{querySuffix}}`;
@@ -394,20 +401,25 @@ def render_dashboard(page_key: str, stats: dict, ver_info: dict) -> str:
           snipMd.textContent = `[![Hits](${{badgeUrl}})](${{dashUrl}})`;
           snipHtml.textContent = `<a href="${{dashUrl}}"><img src="${{badgeUrl}}" alt="Hits"></a>`;
           snipPixel.textContent = `<img src="${{origin}}/${{pageKey}}.gif" alt="" width="1" height="1" style="display:none">`;
-          snipJson.textContent = `${{origin}}/${{pageKey}}.json`;
+          snipJson.textContent = `${{origin}}/${{pageKey}}.json${{isPreview ? '?preview' : ''}}`;
+
+          clearTimeout(embedTimer);
+          if (previewUrl !== lastPreviewUrl) {{
+            const loadImg = () => {{ lastPreviewUrl = previewUrl; previewImg.src = previewUrl; }};
+            if (debounceImg) embedTimer = setTimeout(loadImg, 300);
+            else loadImg();
+          }}
         }}
 
         builderForm.addEventListener('submit', (e) => e.preventDefault());
-        // Debounce: typing or dragging the colour picker must not fire one image request per event.
-        let embedTimer;
-        builderForm.addEventListener('input', () => {{ clearTimeout(embedTimer); embedTimer = setTimeout(updateEmbeds, 300); }});
+        // Update snippet text immediately; only debounce the preview image fetch.
+        builderForm.addEventListener('input', () => updateEmbeds(true));
 
         document.querySelectorAll('.copy-btn').forEach((btn) => {{
           btn.addEventListener('click', async () => {{
             const targetId = btn.getAttribute('data-copy-target');
             const targetEl = document.getElementById(targetId);
             if (!targetEl) return;
-            const prev = btn.textContent;
             try {{
               await navigator.clipboard.writeText(targetEl.textContent);
               btn.textContent = 'Copied!';
@@ -416,11 +428,12 @@ def render_dashboard(page_key: str, stats: dict, ver_info: dict) -> str:
               getSelection().selectAllChildren(targetEl);
               btn.textContent = 'Press Ctrl+C';
             }}
-            setTimeout(() => {{ btn.textContent = prev; }}, 1500);
+            clearTimeout(btn._t);
+            btn._t = setTimeout(() => {{ btn.textContent = 'Copy'; }}, 1500);
           }});
         }});
 
-        updateEmbeds();
+        updateEmbeds(false);
       </script>
     </body>
     </html>

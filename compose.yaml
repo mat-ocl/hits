@@ -9,7 +9,8 @@ services:
       - REDIS_URL=redis://hits_redis:6379
       - DEDUPE_WINDOW_SECONDS=300
       - ALLOWED_DOMAINS=example.com # Comma-separated domains, or * to allow all
-      - TRUST_PROXY_HEADERS=true
+      - HASH_SALT=change-me # Fixed secret, so restarts do not re-count recent visitors
+      - TRUST_PROXY_HEADERS=false # true only behind a reverse proxy, with port 8000 not published
     depends_on:
       hits_redis:
         condition: service_healthy

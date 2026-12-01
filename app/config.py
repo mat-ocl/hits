@@ -10,7 +10,8 @@ VERSION_CHECK_FAILURE_CACHE_SECONDS = 3600  # 1 hour backoff on failed checks
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 DEDUPE_WINDOW_SECONDS = int(os.getenv("DEDUPE_WINDOW_SECONDS", "600"))
 NEW_PAGES_PER_MINUTE = int(os.getenv("NEW_PAGES_PER_MINUTE", "60"))  # new pages one IP may create per minute, 0 = off
-TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "true").lower() in ("1", "true", "yes")
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").lower() in ("1", "true", "yes")
+TRUSTED_PROXY_HOPS = max(1, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))  # proxies that append to X-Forwarded-For
 HASH_SALT = os.getenv("HASH_SALT") or secrets.token_hex(32)
 ALLOWED_DOMAINS = [
     d.strip().lower()
@@ -18,8 +19,11 @@ ALLOWED_DOMAINS = [
     if d.strip()
 ]
 
-# Validates path format (e.g., domain.tld/page)
-VALID_PATH_PATTERN = re.compile(r"^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(/[a-zA-Z0-9._~-]+)*$")
+# Validates domain.tld[/subpath]: valid DNS labels and no "." or ".." path segments.
+VALID_PATH_PATTERN = re.compile(
+    r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}"
+    r"(?:/(?!\.\.?(?:/|$))[a-zA-Z0-9._~-]+)*$"
+)
 
 
 def is_domain_allowed(page_key: str) -> bool:

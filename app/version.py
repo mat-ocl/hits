@@ -20,29 +20,32 @@ async def check_for_updates() -> dict:
     cache_key = "system:latest_version"
     clean_current = CURRENT_VERSION.lstrip("v").strip()
 
-    latest_ver_str = await database.redis_client.get(cache_key)
-
-    if not latest_ver_str and database.http_client:
-        async with _VERSION_LOCK:
-            latest_ver_str = await database.redis_client.get(cache_key)
-            if not latest_ver_str:
-                ttl = VERSION_CHECK_FAILURE_CACHE_SECONDS
-                try:
-                    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-                    headers = {
-                        "User-Agent": "Hits-App-Version-Checker",
-                        "Accept": "application/vnd.github+json",
-                    }
-                    # Short timeout: a slow GitHub must not hold up the page for everyone waiting on the lock.
-                    resp = await database.http_client.get(url, headers=headers, timeout=1.0)
-                    if resp.status_code == 200:
-                        tag = resp.json().get("tag_name", "").lstrip("v").strip()
-                        if tag:
-                            latest_ver_str, ttl = tag, VERSION_CHECK_CACHE_SECONDS
-                except Exception:
-                    pass
-                # On failure remember the current version for an hour so GitHub is not asked again.
-                await database.redis_client.set(cache_key, latest_ver_str or clean_current, ex=ttl)
+    latest_ver_str = None
+    try:
+        latest_ver_str = await database.redis_client.get(cache_key)
+        if not latest_ver_str and database.http_client:
+            async with _VERSION_LOCK:
+                latest_ver_str = await database.redis_client.get(cache_key)
+                if not latest_ver_str:
+                    ttl = VERSION_CHECK_FAILURE_CACHE_SECONDS
+                    try:
+                        url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+                        headers = {
+                            "User-Agent": "Hits-App-Version-Checker",
+                            "Accept": "application/vnd.github+json",
+                        }
+                        # Short timeout: a slow GitHub must not hold up the page for everyone waiting on the lock.
+                        resp = await database.http_client.get(url, headers=headers, timeout=1.0)
+                        if resp.status_code == 200:
+                            tag = resp.json().get("tag_name", "").lstrip("v").strip()
+                            if tag:
+                                latest_ver_str, ttl = tag, VERSION_CHECK_CACHE_SECONDS
+                    except Exception:
+                        pass
+                    # On failure remember the current version for an hour so GitHub is not asked again.
+                    await database.redis_client.set(cache_key, latest_ver_str or clean_current, ex=ttl)
+    except Exception:
+        pass  # Redis down: show the current version so the pages still render.
 
     has_update = bool(latest_ver_str and _ver_key(latest_ver_str) > _ver_key(clean_current))
 
