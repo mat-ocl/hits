@@ -48,7 +48,7 @@ async def record_visit(
     is_bot = (
         not user_agent
         or len(user_agent) > 512
-        or (crawler_detect.isCrawler(user_agent) and not user_agent.startswith("github-camo"))
+        or (not user_agent.startswith("github-camo") and crawler_detect.isCrawler(user_agent))
     )
 
     if is_bot or is_prefetch:
