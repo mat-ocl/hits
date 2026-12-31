@@ -92,7 +92,7 @@ Customize the SVG badge using query parameters:
 
 ## Upgrading
 
-> **Breaking changes (after v0.1.9):**
+> **Breaking changes (v0.2.0):**
 > - **`TRUST_PROXY_HEADERS` now defaults to `false`.** If you run `hits` behind a reverse proxy (nginx, Traefik, Caddy, Cloudflare) and never set it, set `TRUST_PROXY_HEADERS=true` (and `TRUSTED_PROXY_HOPS` if there is more than one proxy). Otherwise every visitor looks like the proxy's IP and counts collapse to one visit per de-duplication window.
 > - **Page keys are now lowercased.** Existing counters stored under mixed-case paths (like `Example.com/Blog`) remain in Redis under their old keys, while new requests count under `example.com/blog`.
 > - **Per-IP creation limit (`NEW_PAGES_PER_MINUTE=60`).** Creating new pages and fetching uncached logos are capped at 60/min per IP by default (counting existing pages is unlimited). Set `NEW_PAGES_PER_MINUTE=0` to disable.
